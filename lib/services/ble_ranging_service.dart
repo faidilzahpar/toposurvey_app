@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'ble_advertiser_service.dart';
 
 class KalmanFilter1D {
   final double _q; // Process noise covariance
@@ -10,7 +13,7 @@ class KalmanFilter1D {
   double _k = 0; // Kalman gain
   bool _initialized = false;
 
-  KalmanFilter1D({double processNoise = 0.008, double measurementNoise = 1.8})
+  KalmanFilter1D({double processNoise = 0.015, double measurementNoise = 2.0})
       : _q = processNoise,
         _r = measurementNoise;
 
@@ -38,374 +41,408 @@ class KalmanFilter1D {
   }
 }
 
-/// Parsed telemetry from TopoSurvey custom advertising payload
-class TopoBeaconPayload {
+/// Real-time telemetry snapshot for one detected Base Anchor.
+class AnchorSignalSnapshot {
   final String anchorId;
-  final int protocolVersion;
-  final int sequenceNumber;
-  final int? batteryPercent;
-  final double? txPowerCalibrated;
+  final double rawRssi;
+  final double filteredRssi;
+  final double distanceMeters;
+  final DateTime lastSeen;
+  final double? remotePressureHpa;
+  final double? remoteTxPower;
+  final int packetCount;
 
-  TopoBeaconPayload({
+  const AnchorSignalSnapshot({
     required this.anchorId,
-    required this.protocolVersion,
-    required this.sequenceNumber,
-    this.batteryPercent,
-    this.txPowerCalibrated,
+    required this.rawRssi,
+    required this.filteredRssi,
+    required this.distanceMeters,
+    required this.lastSeen,
+    this.remotePressureHpa,
+    this.remoteTxPower,
+    required this.packetCount,
   });
+
+  double get ageSeconds =>
+      DateTime.now().difference(lastSeen).inMilliseconds / 1000.0;
 }
 
 class BleScanFilterStats {
   final int validPacketsCount;
   final int droppedWeakRssiCount;
-  final int droppedNonWhitelistedCount;
-  final int droppedInvalidPayloadCount;
+  final int droppedForeignCount;
 
-  BleScanFilterStats({
+  const BleScanFilterStats({
     required this.validPacketsCount,
     required this.droppedWeakRssiCount,
-    required this.droppedNonWhitelistedCount,
-    required this.droppedInvalidPayloadCount,
+    required this.droppedForeignCount,
   });
 }
 
+enum ScanPacketOutcome {
+  accepted,
+  droppedForeign,
+  droppedWrongSession,
+  droppedWeakRssi,
+}
+
+/// Cross-platform BLE Ranging Scanner (Android & iOS) using structured
+/// 128-bit Service UUIDs + Session Code filtering + Per-Anchor Calibration + Kalman 1D.
 class BleRangingService {
-  // TopoSurvey 128-bit Service UUID
-  static const String topoSurveyServiceUuid =
-      "0000a1b2-0000-1000-8000-00805f9b34fb";
-  // TopoSurvey 16-bit Custom Manufacturer ID (0x5450 = 'TP')
-  static const int topoManufacturerId = 0x5450;
-  // Magic byte header: 'T', 'P'
-  static const List<int> topoMagicHeader = [0x54, 0x50];
+  static const Duration staleAnchorTimeout = Duration(seconds: 8);
 
   final Map<String, KalmanFilter1D> _kalmanFilters = {};
-  final Map<String, double> _filteredRssi = {};
-  final Map<String, double> _estimatedDistances = {};
-  final _rangingStreamController =
-      StreamController<Map<String, double>>.broadcast();
+  final Map<String, AnchorSignalSnapshot> _activeSignals = {};
+  final Map<String, double> _perAnchorTxPower = {}; // Anchor ID -> calibrated A (dBm at 1m)
+
+  final _signalStreamController =
+      StreamController<Map<String, AnchorSignalSnapshot>>.broadcast();
 
   StreamSubscription<List<ScanResult>>? _scanSubscription;
+  StreamSubscription<BluetoothAdapterState>? _adapterStateSubscription;
+  Timer? _staleCleanupTimer;
   bool _isScanning = false;
+  String? _lastError;
+  BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
 
-  // Survey Ranging Constants
-  double txPowerAt1m; // A: RSSI at 1m (e.g. -59 dBm)
-  double pathLossExponent; // n: Path Loss Exponent (2.0 - 3.0)
+  // Session & Ranging Parameters
+  String sessionCode;
+  double defaultTxPowerAt1m; // Fallback A (dBm at 1m)
+  double pathLossExponent; // n (2.0 = ruang terbuka, 2.2-2.8 = ada rumput/halangan)
+  double minRssiThreshold; // Abaikan sinyal terlalu lemah (default -92 dBm)
 
-  // Filter & Whitelist Settings
-  double minRssiThreshold; // Filter sinyal lemah di luar jarak efektif (default -80.0 dBm)
-  bool enforceMacWhitelist; // Hanya terima MAC Address patok terdaftar
-  bool strictPayloadValidation; // Validasi byte array advertising payload
-  final Map<String, String> _anchorMacWhitelist = {}; // Anchor ID -> MAC Address (uppercase)
-
-  // Diagnostics counters
+  // Diagnostics Counters
   int _validPacketsCount = 0;
   int _droppedWeakRssiCount = 0;
-  int _droppedNonWhitelistedCount = 0;
-  int _droppedInvalidPayloadCount = 0;
+  int _droppedForeignCount = 0;
 
   BleRangingService({
-    this.txPowerAt1m = -59.0,
+    this.sessionCode = '1001',
+    this.defaultTxPowerAt1m = -59.0,
     this.pathLossExponent = 2.2,
-    this.minRssiThreshold = -80.0, // Batas sinyal efektif trilaterasi (-80 dBm)
-    this.enforceMacWhitelist = false,
-    this.strictPayloadValidation = false,
+    this.minRssiThreshold = -92.0,
   });
 
-  Stream<Map<String, double>> get distanceStream =>
-      _rangingStreamController.stream;
-  Map<String, double> get currentDistances =>
-      Map.unmodifiable(_estimatedDistances);
-  Map<String, double> get currentFilteredRssi =>
-      Map.unmodifiable(_filteredRssi);
-  Map<String, String> get anchorMacWhitelist =>
-      Map.unmodifiable(_anchorMacWhitelist);
+  Stream<Map<String, AnchorSignalSnapshot>> get signalStream =>
+      _signalStreamController.stream;
+
+  Map<String, AnchorSignalSnapshot> get activeSignals =>
+      Map.unmodifiable(_activeSignals);
+
+  Map<String, double> get currentDistances => {
+        for (final entry in _activeSignals.entries)
+          entry.key: entry.value.distanceMeters,
+      };
+
+  Map<String, double> get currentFilteredRssi => {
+        for (final entry in _activeSignals.entries)
+          entry.key: entry.value.filteredRssi,
+      };
+
+  Map<String, double> get perAnchorTxPower =>
+      Map.unmodifiable(_perAnchorTxPower);
+
   bool get isScanning => _isScanning;
+  String? get lastError => _lastError;
+  BluetoothAdapterState get adapterState => _adapterState;
 
   BleScanFilterStats get filterStats => BleScanFilterStats(
         validPacketsCount: _validPacketsCount,
         droppedWeakRssiCount: _droppedWeakRssiCount,
-        droppedNonWhitelistedCount: _droppedNonWhitelistedCount,
-        droppedInvalidPayloadCount: _droppedInvalidPayloadCount,
+        droppedForeignCount: _droppedForeignCount,
       );
 
-  void setMacWhitelist(String anchorId, String macAddress) {
-    final cleanMac = macAddress.trim().toUpperCase();
-    if (cleanMac.isNotEmpty) {
-      _anchorMacWhitelist[anchorId] = cleanMac;
-    } else {
-      _anchorMacWhitelist.remove(anchorId);
+  double getTxPowerForAnchor(String anchorId) {
+    return _perAnchorTxPower[anchorId] ?? defaultTxPowerAt1m;
+  }
+
+  void setTxPowerForAnchor(String anchorId, double txPowerDbm) {
+    _perAnchorTxPower[anchorId] = txPowerDbm;
+    // Recalculate live distance immediately if this anchor is currently active
+    final existing = _activeSignals[anchorId];
+    if (existing != null) {
+      final updatedDist = rssiToDistance(
+        existing.filteredRssi,
+        txPowerOverride: txPowerDbm,
+      );
+      _activeSignals[anchorId] = AnchorSignalSnapshot(
+        anchorId: existing.anchorId,
+        rawRssi: existing.rawRssi,
+        filteredRssi: existing.filteredRssi,
+        distanceMeters: updatedDist,
+        lastSeen: existing.lastSeen,
+        remotePressureHpa: existing.remotePressureHpa,
+        remoteTxPower: existing.remoteTxPower,
+        packetCount: existing.packetCount,
+      );
+      _signalStreamController.add(Map.from(_activeSignals));
     }
   }
 
-  void removeMacWhitelist(String anchorId) {
-    _anchorMacWhitelist.remove(anchorId);
+  void loadPerAnchorTxPowers(Map<String, double> map) {
+    _perAnchorTxPower
+      ..clear()
+      ..addAll(map);
   }
 
-  void clearMacWhitelist() {
-    _anchorMacWhitelist.clear();
+  void setSessionCode(String code) {
+    final normalized = BleAdvertiserService.normalizeSessionCode(code);
+    if (normalized == sessionCode) return;
+    sessionCode = normalized;
+    clearActiveSignals();
   }
 
-  /// Calculate distance from filtered RSSI using Log-Distance Path Loss Model:
-  /// Distance = 10 ^ ((A - RSSI) / (10 * n))
-  double rssiToDistance(double rssi) {
+  void clearActiveSignals() {
+    _activeSignals.clear();
+    _kalmanFilters.clear();
+    _signalStreamController.add({});
+  }
+
+  /// Log-Distance Path Loss Model:
+  ///   Distance = 10 ^ ((A - RSSI) / (10 * n))
+  double rssiToDistance(double rssi, {double? txPowerOverride}) {
     if (rssi >= 0) return 0.1;
-    final exponent = (txPowerAt1m - rssi) / (10.0 * pathLossExponent);
+    final txA = txPowerOverride ?? defaultTxPowerAt1m;
+    final exponent = (txA - rssi) / (10.0 * pathLossExponent);
     final dist = pow(10.0, exponent).toDouble();
-    return dist.clamp(0.1, 300.0);
+    return dist.clamp(0.2, 120.0);
   }
 
-  /// Convert distance back to expected theoretical RSSI
-  double distanceToExpectedRssi(double distance) {
-    if (distance <= 0.1) return txPowerAt1m;
-    return txPowerAt1m - (10.0 * pathLossExponent * (log(distance) / ln10));
+  double distanceToExpectedRssi(double distance, {double? txPowerOverride}) {
+    final txA = txPowerOverride ?? defaultTxPowerAt1m;
+    if (distance <= 0.1) return txA;
+    return txA - (10.0 * pathLossExponent * (log(distance) / ln10));
   }
 
-  /// Process an RSSI sample from a verified anchor device
-  void processAnchorRssi(String anchorId, double rawRssi) {
+  /// Pure, unit-testable packet evaluation pipeline for both Android & iOS advertisements.
+  ScanPacketOutcome evaluateScanPacket({
+    required List<String> serviceUuids,
+    required String advName,
+    required int rssi,
+    Map<int, List<int>> manufacturerData = const {},
+    DateTime? timestamp,
+  }) {
+    // 1. Identify TopoSurvey beacon via 128-bit structured Service UUID (primary, Android & iOS)
+    ParsedBeaconIdentity? identity;
+    for (final uuid in serviceUuids) {
+      final parsed = BleAdvertiserService.parseServiceUuid(uuid);
+      if (parsed != null) {
+        identity = parsed;
+        break;
+      }
+    }
+
+    // 2. Fallback: iOS short local name ("TP1001A")
+    if (identity == null && advName.isNotEmpty) {
+      identity = BleAdvertiserService.parseLocalName(advName);
+    }
+
+    // 3. Drop all non-TopoSurvey devices (foreign smartphones, smartwatches, earbuds, etc.)
+    if (identity == null) {
+      _droppedForeignCount++;
+      return ScanPacketOutcome.droppedForeign;
+    }
+
+    // 4. Enforce Session Code isolation (ignore other student teams in the same field!)
+    final expectedSession =
+        BleAdvertiserService.normalizeSessionCode(sessionCode);
+    if (identity.sessionCode != expectedSession) {
+      _droppedForeignCount++;
+      return ScanPacketOutcome.droppedWrongSession;
+    }
+
+    // 5. RSSI cutoff filter (drop ultra-weak signals outside effective trilateration range)
+    if (rssi < minRssiThreshold) {
+      _droppedWeakRssiCount++;
+      return ScanPacketOutcome.droppedWeakRssi;
+    }
+
+    // 6. Optional Android Scan Response telemetry (live remote barometer + txPower)
+    double? remotePressure;
+    double? remoteTxPower;
+    final mBytes = manufacturerData[BleAdvertiserService.topoManufacturerId];
+    if (mBytes != null) {
+      final telemetry = BleAdvertiserService.parseManufacturerTelemetry(mBytes);
+      if (telemetry != null) {
+        remotePressure = telemetry.pressureHpa;
+        remoteTxPower = telemetry.txPower;
+      }
+    }
+
+    // 7. Apply 1D Kalman Filter & compute distance using per-anchor calibration
+    final anchorId = identity.anchorId;
     _kalmanFilters.putIfAbsent(anchorId, () => KalmanFilter1D());
-    final filtered = _kalmanFilters[anchorId]!.filter(rawRssi);
-    _filteredRssi[anchorId] = filtered;
+    final filteredRssi = _kalmanFilters[anchorId]!.filter(rssi.toDouble());
 
-    final dist = rssiToDistance(filtered);
-    _estimatedDistances[anchorId] = dist;
+    final effectiveTxPower = _perAnchorTxPower[anchorId] ??
+        remoteTxPower ??
+        defaultTxPowerAt1m;
+    final distance = rssiToDistance(
+      filteredRssi,
+      txPowerOverride: effectiveTxPower,
+    );
+
+    final prevCount = _activeSignals[anchorId]?.packetCount ?? 0;
+    _activeSignals[anchorId] = AnchorSignalSnapshot(
+      anchorId: anchorId,
+      rawRssi: rssi.toDouble(),
+      filteredRssi: filteredRssi,
+      distanceMeters: distance,
+      lastSeen: timestamp ?? DateTime.now(),
+      remotePressureHpa: remotePressure,
+      remoteTxPower: remoteTxPower,
+      packetCount: prevCount + 1,
+    );
 
     _validPacketsCount++;
-    _rangingStreamController.add(_estimatedDistances);
+    _signalStreamController.add(Map.from(_activeSignals));
+    return ScanPacketOutcome.accepted;
   }
 
-  /// Parser untuk memvalidasi byte array advertising payload / telemetri khusus survei
-  /// Format:
-  /// Byte 0..1: [0x54, 0x50] (ASCII 'TP')
-  /// Byte 2: Anchor Role (1=ANCHOR_A, 2=ANCHOR_B, 3=ANCHOR_C, 4=ANCHOR_D)
-  /// Byte 3: Protocol Version (misal 0x01)
-  /// Byte 4: Sequence Number
-  /// Byte 5: Battery % (opsional)
-  static TopoBeaconPayload? parseAdvertisingPayload(List<int> bytes) {
-    if (bytes.length < 4) return null;
+  /// Starts live BLE scanning with continuous RSSI updates (critical for iOS & Android).
+  /// Returns null on success, or an error string describing why scan could not start.
+  Future<String?> startScanning() async {
+    _lastError = null;
 
-    // Cek Magic Header
-    if (bytes[0] != topoMagicHeader[0] || bytes[1] != topoMagicHeader[1]) {
-      return null;
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) {
+      _lastError = 'Pemindaian BLE hanya berjalan di HP Android dan iOS.';
+      return _lastError;
     }
-
-    String anchorId;
-    switch (bytes[2]) {
-      case 0x01:
-        anchorId = 'ANCHOR_A';
-        break;
-      case 0x02:
-        anchorId = 'ANCHOR_B';
-        break;
-      case 0x03:
-        anchorId = 'ANCHOR_C';
-        break;
-      case 0x04:
-        anchorId = 'ANCHOR_D';
-        break;
-      default:
-        return null; // Format anchor byte tidak dikenal
-    }
-
-    final version = bytes[3];
-    final seq = bytes.length > 4 ? bytes[4] : 0;
-    final battery = bytes.length > 5 ? bytes[5] : null;
-
-    return TopoBeaconPayload(
-      anchorId: anchorId,
-      protocolVersion: version,
-      sequenceNumber: seq,
-      batteryPercent: battery,
-    );
-  }
-
-  /// Generate byte array payload untuk Anchor yang memancarkan sinyal survei
-  static List<int> buildAnchorPayload(String anchorId, {int seq = 1, int battery = 100}) {
-    int roleByte = 0x01;
-    if (anchorId.endsWith('B')) roleByte = 0x02;
-    if (anchorId.endsWith('C')) roleByte = 0x03;
-    if (anchorId.endsWith('D')) roleByte = 0x04;
-
-    return [
-      topoMagicHeader[0],
-      topoMagicHeader[1],
-      roleByte,
-      0x01, // Version 1
-      seq & 0xFF,
-      battery.clamp(0, 100),
-    ];
-  }
-
-  /// Start BLE scanning for TopoSurvey anchors with strict filters
-  Future<void> startScanning() async {
-    if (_isScanning) return;
 
     try {
-      if (await FlutterBluePlus.isSupported == false) {
-        return;
+      final supported = await FlutterBluePlus.isSupported;
+      if (!supported) {
+        _lastError = 'Perangkat ini tidak mendukung Bluetooth Low Energy (BLE).';
+        return _lastError;
       }
 
-      // Mulai scan dengan Android low latency mode
+      // Check current Bluetooth adapter state
+      _adapterState = await FlutterBluePlus.adapterState
+          .where((s) => s != BluetoothAdapterState.unknown)
+          .first
+          .timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => FlutterBluePlus.adapterStateNow,
+          );
+
+      if (_adapterState != BluetoothAdapterState.on) {
+        if (Platform.isAndroid) {
+          try {
+            await FlutterBluePlus.turnOn();
+            _adapterState = await FlutterBluePlus.adapterState
+                .where((s) => s == BluetoothAdapterState.on)
+                .first
+                .timeout(const Duration(seconds: 4));
+          } catch (_) {
+            _lastError =
+                'Bluetooth mati. Silakan nyalakan Bluetooth di HP Anda lalu coba lagi.';
+            return _lastError;
+          }
+        } else {
+          _lastError =
+              'Bluetooth iPhone mati. Nyalakan Bluetooth dari Pusat Kontrol atau Pengaturan iOS.';
+          return _lastError;
+        }
+      }
+
+      // Cancel previous listeners cleanly before restarting
+      await _scanSubscription?.cancel();
+      await _adapterStateSubscription?.cancel();
+      _staleCleanupTimer?.cancel();
+
+      _adapterStateSubscription = FlutterBluePlus.adapterState.listen((state) {
+        _adapterState = state;
+        if (state != BluetoothAdapterState.on) {
+          _isScanning = false;
+          _lastError = 'Bluetooth dimatikan. Nyalakan kembali untuk melacak Base.';
+          _signalStreamController.add(Map.from(_activeSignals));
+        }
+      });
+
+      // Listen to scan results BEFORE calling startScan so no packets are missed
+      _scanSubscription = FlutterBluePlus.onScanResults.listen(
+        (results) {
+          for (final r in results) {
+            final uuids = r.advertisementData.serviceUuids
+                .map((g) => g.str)
+                .toList(growable: false);
+            final advName = r.advertisementData.advName.isNotEmpty
+                ? r.advertisementData.advName
+                : r.device.platformName;
+
+            evaluateScanPacket(
+              serviceUuids: uuids,
+              advName: advName,
+              rssi: r.rssi,
+              manufacturerData: r.advertisementData.manufacturerData,
+            );
+          }
+        },
+        onError: (err) {
+          _lastError = 'Error stream BLE: $err';
+        },
+      );
+
+      // CRITICAL: continuousUpdates = true is mandatory so iOS & Android
+      // continuously report updated RSSI readings as the surveyor walks!
       await FlutterBluePlus.startScan(
-        timeout: const Duration(hours: 4),
+        continuousUpdates: true,
+        continuousDivisor: 1,
+        removeIfGone: staleAnchorTimeout,
         androidScanMode: AndroidScanMode.lowLatency,
+        androidUsesFineLocation: true,
       );
 
       _isScanning = true;
 
-      _scanSubscription = FlutterBluePlus.scanResults.listen((results) {
-        for (final r in results) {
-          // 1. FILTER BATAS SIGNAL STRENGTH (RSSI):
-          // Abaikan sinyal dari perangkat yang nilainya terlalu lemah (< minRssiThreshold, default -80 dBm)
-          // Berada di luar jarak efektif trilaterasi
-          if (r.rssi < minRssiThreshold) {
-            _droppedWeakRssiCount++;
-            continue;
+      // Periodically evict stale anchors whose beacons went silent (> 8s)
+      _staleCleanupTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        final now = DateTime.now();
+        final staleKeys = _activeSignals.entries
+            .where((e) => now.difference(e.value.lastSeen) > staleAnchorTimeout)
+            .map((e) => e.key)
+            .toList();
+
+        if (staleKeys.isNotEmpty) {
+          for (final k in staleKeys) {
+            _activeSignals.remove(k);
+            _kalmanFilters.remove(k);
           }
-
-          final macAddress = r.device.remoteId.str.toUpperCase();
-          final devName = r.device.platformName.toUpperCase().trim();
-          final advName = r.advertisementData.advName.toUpperCase().trim();
-
-          // 2. FILTER MAC ADDRESS (WHITELISTING):
-          // Jika mode whitelist aktif atau patok memiliki MAC terdaftar:
-          String? matchedAnchorId;
-
-          // Cek apakah MAC Address ini terdaftar pada whitelist anchor kita
-          for (final entry in _anchorMacWhitelist.entries) {
-            if (entry.value == macAddress) {
-              matchedAnchorId = entry.key;
-              break;
-            }
-          }
-
-          if (enforceMacWhitelist && matchedAnchorId == null) {
-            // Mode whitelist ketat: tolak semua perangkat yang MAC-nya bukan patok survei
-            _droppedNonWhitelistedCount++;
-            continue;
-          }
-
-          // 3. VALIDASI ADVERTISING PAYLOAD & SERVICE UUID:
-          // Jika alat mengirimkan paket data khusus, baca byte array-nya.
-          TopoBeaconPayload? parsedPayload;
-
-          // Cek manufacturerData byte array
-          final mData = r.advertisementData.manufacturerData;
-          if (mData.isNotEmpty) {
-            for (final entry in mData.entries) {
-              final payload = parseAdvertisingPayload(entry.value);
-              if (payload != null) {
-                parsedPayload = payload;
-                break;
-              }
-            }
-          }
-
-          // Cek serviceData byte array
-          if (parsedPayload == null &&
-              r.advertisementData.serviceData.isNotEmpty) {
-            for (final entry in r.advertisementData.serviceData.entries) {
-              final payload = parseAdvertisingPayload(entry.value);
-              if (payload != null) {
-                parsedPayload = payload;
-                break;
-              }
-            }
-          }
-
-          // Jika payload telemetri survei valid terdeteksi
-          if (parsedPayload != null) {
-            matchedAnchorId = parsedPayload.anchorId;
-          } else if (strictPayloadValidation) {
-            // Jika mode validasi payload ketat aktif dan bukan paket survei kita, langsung buang (drop)
-            _droppedInvalidPayloadCount++;
-            continue;
-          }
-
-          // Jika belum cocok dari payload atau MAC, evaluasi nama beacon terdaftar
-          if (matchedAnchorId == null) {
-            // Periksa apakah perangkat adalah sinyal broadcasting HP modern asing
-            // (misal Apple, Samsung, Xiaomi yang bukan anchor TopoSurvey)
-            final isTopoName = _isLegitimateTopoAnchorName(devName) ||
-                _isLegitimateTopoAnchorName(advName);
-
-            // Periksa Service UUID terdaftar
-            final hasTopoServiceUuid = r.advertisementData.serviceUuids.any(
-              (uuid) =>
-                  uuid.str.toLowerCase() == topoSurveyServiceUuid.toLowerCase(),
-            );
-
-            if (hasTopoServiceUuid || isTopoName) {
-              matchedAnchorId = _resolveAnchorIdFromName(devName.isNotEmpty ? devName : advName);
-            } else {
-              // Bukan perangkat survei kita, abaikan (drop perangkat liar)
-              _droppedInvalidPayloadCount++;
-              continue;
-            }
-          }
-
-          if (matchedAnchorId != null) {
-            processAnchorRssi(matchedAnchorId, r.rssi.toDouble());
-          }
+          _signalStreamController.add(Map.from(_activeSignals));
         }
       });
-    } catch (_) {
-      // Bluetooth scan error handled gracefully
+
+      return null;
+    } catch (e) {
+      _isScanning = false;
+      _lastError = 'Gagal memulai scan BLE: $e';
+      return _lastError;
     }
   }
 
-  /// Memverifikasi nama anchor valid: TOPO_A, TOPO_B, TOPO_C, TOPO_D
-  /// untuk mencegah false positive dari perangkat dengan substring acak
-  bool _isLegitimateTopoAnchorName(String name) {
-    if (name.isEmpty) return false;
-    final upper = name.toUpperCase();
-    return upper == 'TOPO_A' ||
-        upper == 'TOPO_B' ||
-        upper == 'TOPO_C' ||
-        upper == 'TOPO_D' ||
-        upper == 'TOPO-A' ||
-        upper == 'TOPO-B' ||
-        upper == 'TOPO-C' ||
-        upper == 'TOPO-D' ||
-        upper.startsWith('TOPO_A_') ||
-        upper.startsWith('TOPO_B_') ||
-        upper.startsWith('TOPO_C_') ||
-        upper.startsWith('TOPO_D_');
-  }
-
-  String? _resolveAnchorIdFromName(String name) {
-    final upper = name.toUpperCase();
-    if (upper.contains('TOPO_A') || upper.contains('TOPO-A')) return 'ANCHOR_A';
-    if (upper.contains('TOPO_B') || upper.contains('TOPO-B')) return 'ANCHOR_B';
-    if (upper.contains('TOPO_C') || upper.contains('TOPO-C')) return 'ANCHOR_C';
-    if (upper.contains('TOPO_D') || upper.contains('TOPO-D')) return 'ANCHOR_D';
-    return null;
-  }
-
   Future<void> stopScanning() async {
+    _staleCleanupTimer?.cancel();
+    _staleCleanupTimer = null;
     try {
-      await FlutterBluePlus.stopScan();
+      if (FlutterBluePlus.isScanningNow) {
+        await FlutterBluePlus.stopScan();
+      }
     } catch (_) {}
-    _scanSubscription?.cancel();
+    await _scanSubscription?.cancel();
     _scanSubscription = null;
+    await _adapterStateSubscription?.cancel();
+    _adapterStateSubscription = null;
     _isScanning = false;
-  }
-
-  void injectSimulatedSample(String anchorId, double simulatedDistance) {
-    final expectedRssi = distanceToExpectedRssi(simulatedDistance);
-    // Add small random noise to simulate radio jitter (+/- 1.5 dB)
-    final noise = (Random().nextDouble() - 0.5) * 3.0;
-    processAnchorRssi(anchorId, expectedRssi + noise);
   }
 
   void resetFilterStats() {
     _validPacketsCount = 0;
     _droppedWeakRssiCount = 0;
-    _droppedNonWhitelistedCount = 0;
-    _droppedInvalidPayloadCount = 0;
+    _droppedForeignCount = 0;
   }
 
   void dispose() {
     stopScanning();
-    _rangingStreamController.close();
+    _signalStreamController.close();
   }
 }

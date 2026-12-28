@@ -1,16 +1,16 @@
-name: Build & Release TopoSurvey (Android & iOS)
+name: Build & Release TopoSurvey BLE (Android APK & iOS IPA)
 
 on:
   push:
     branches:
       - main
-      - master
+      - v2-ble-simple
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Custom Tag Release (e.g. v1.1.0, leave empty for auto-tag)'
+        description: 'Custom Tag Release (misal v2.0.0, kosongkan untuk auto-tag)'
         required: false
         default: ''
 
@@ -20,10 +20,36 @@ permissions:
 
 jobs:
   # ==========================================
-  # JOB 1: GENERATE GIT RELEASE TAG
+  # JOB 1: QUALITY CHECK (ANALYZE & UNIT TEST)
+  # ==========================================
+  verify:
+    name: Analyze & Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter Environment
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Get Dependencies
+        run: flutter pub get
+
+      - name: Run Flutter Analyze
+        run: flutter analyze
+
+      - name: Run Unit & Widget Tests
+        run: flutter test
+
+  # ==========================================
+  # JOB 2: GENERATE GIT RELEASE TAG
   # ==========================================
   generate-tag:
-    name: Generate Git Release Tag
+    name: Determine Release Tag
+    needs: verify
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.tag_generator.outputs.tag_name }}
@@ -41,18 +67,17 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             RELEASE_TAG="${GITHUB_REF#refs/tags/}"
           else
-            # Automatic semantic versioning: v1.2.<run_number>
-            RELEASE_TAG="v1.2.${{ github.run_number }}"
+            RELEASE_TAG="v2.0.${{ github.run_number }}"
             echo "Auto-creating git tag: $RELEASE_TAG"
             git config --global user.name "github-actions[bot]"
             git config --global user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "$RELEASE_TAG" -m "Automated TopoSurvey Release $RELEASE_TAG"
-            git push origin "$RELEASE_TAG" || echo "Tag already pushed or remote skipped"
+            git tag -a "$RELEASE_TAG" -m "Automated TopoSurvey BLE Release $RELEASE_TAG"
+            git push origin "$RELEASE_TAG" || echo "Tag already exists on remote"
           fi
           echo "tag_name=$RELEASE_TAG" >> $GITHUB_OUTPUT
 
   # ==========================================
-  # JOB 2: COMPILE ANDROID APKS (LINUX)
+  # JOB 3: COMPILE ANDROID APKS (LINUX)
   # ==========================================
   build-android:
     name: Compile Android APKs
@@ -98,13 +123,13 @@ jobs:
         with:
           name: android-binaries
           path: android-artifacts/*
-          retention-days: 1
+          retention-days: 7
 
   # ==========================================
-  # JOB 3: COMPILE IOS BINARIES & SOURCE (MACOS)
+  # JOB 4: COMPILE IOS UNSIGNED IPA FOR SIDELOADLY (MACOS)
   # ==========================================
   build-ios:
-    name: Compile iOS IPA & Source
+    name: Compile iOS Unsigned IPA (Sideloadly)
     needs: generate-tag
     runs-on: macos-latest
     steps:
@@ -128,29 +153,15 @@ jobs:
       - name: Build Flutter iOS App (Release, No Codesign)
         run: flutter build ios --release --no-codesign
 
-      - name: Package Sideloadable IPA and App Bundle
+      - name: Package Sideloadly-Ready IPA
         run: |
           mkdir -p ios-artifacts
           TAG="${{ needs.generate-tag.outputs.tag_name }}"
-
           cd build/ios/iphoneos
           mkdir -p Payload
           cp -r Runner.app Payload/
-          zip -r ../../../ios-artifacts/TopoSurvey-iOS-Unsigned-$TAG.ipa Payload
-          zip -r ../../../ios-artifacts/TopoSurvey-iOS-RunnerApp-$TAG.zip Runner.app
+          zip -r ../../../ios-artifacts/TopoSurvey-iOS-Sideloadly-$TAG.ipa Payload
           cd ../../..
-
-      - name: Package Configured iOS Source Code
-        run: |
-          TAG="${{ needs.generate-tag.outputs.tag_name }}"
-          zip -r ios-artifacts/TopoSurvey-iOS-SourceCode-$TAG.zip \
-            lib/ \
-            ios/ \
-            pubspec.yaml \
-            pubspec.lock \
-            analysis_options.yaml \
-            README.md \
-            -x "*.git*" "ios/Pods/*" "build/*" ".dart_tool/*"
           ls -lh ios-artifacts/
 
       - name: Upload iOS Artifacts
@@ -158,10 +169,10 @@ jobs:
         with:
           name: ios-binaries
           path: ios-artifacts/*
-          retention-days: 1
+          retention-days: 7
 
   # ==========================================
-  # JOB 4: PUBLISH UNIFIED GITHUB RELEASE
+  # JOB 5: PUBLISH UNIFIED GITHUB RELEASE
   # ==========================================
   publish-release:
     name: Publish Unified GitHub Release
@@ -186,69 +197,27 @@ jobs:
           name: ios-binaries
           path: release-assets
 
-      - name: Package Complete Project Source Code
-        run: |
-          TAG="${{ needs.generate-tag.outputs.tag_name }}"
-          zip -r release-assets/TopoSurvey-FullSourceCode-$TAG.zip . \
-            -x "*.git*" "build/*" ".dart_tool/*" "*.apk" "*.ipa"
-          ls -lh release-assets/
-
       - name: Create Unified GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.generate-tag.outputs.tag_name }}
-          name: "TopoSurvey Release ${{ needs.generate-tag.outputs.tag_name }}"
+          name: "TopoSurvey BLE Release ${{ needs.generate-tag.outputs.tag_name }}"
           body: |
-            ## 🏔️ TopoSurvey 3D - Multi-Phone Topographic Surveying & Contour Mapping (v1.2.0)
+            ## 🏔️ TopoSurvey BLE v2 — Cross-Platform Android & iOS Topographic Survey
 
-            Rilis resmi **TopoSurvey v1.2.0** menghadirkan pembaruan kritis stabilitas lapangan: **Patch Anti-Drift & Scattering GPS**, **Proteksi Sensor BLE Anti-Perangkat Asing**, **Dukungan Operasi Fleksibel Mode 3 HP (2 Base + 1 Rover)**, dan **Penyimpanan Pengaturan Persisten**.
+            Rombakan bersih & minimalis khusus survei topografi lapangan menggunakan **Pure BLE Beacon + Kode Sesi 4 Digit** (tanpa perlu Wi-Fi Hotspot maupun input MAC Address manual).
 
-            Aplikasi ini dirancang untuk pemetaan topografi kontur lahan menggunakan kolaborasi smartphone (Android & iOS) dengan trilaterasi radio BLE, altimetri barometer diferensial presisi tinggi, dan sinkronisasi Wi-Fi Hotspot P2P (UDP Mesh).
+            ### 🚀 Fitur Utama v2:
+            - **Native BLE Advertiser (Android Kotlin & iOS Swift):** HP Base benar-benar memancarkan sinyal BLE Service UUID terstruktur (`70500000-SSSS-000R-...`) yang 100% terdeteksi lintas **iPhone ↔ Android**.
+            - **Isolasi Kode Sesi 4 Digit:** Otomatis membuang semua sinyal HP/perangkat asing di sekitar maupun kelompok survei lain.
+            - **Input Jarak Meteran Segitiga:** Cukup ukur panjang sisi `A–B`, `A–C`, `B–C` pakai meteran gulung — aplikasi otomatis menghitung koordinat patok segitiga.
+            - **Elevasi Ketinggian (Z) 3-Tingkat:** Barometer Diferensial (vs Base A) → Barometer Relatif (Set Nol di Patok A, sangat presisi di iPhone) → GPS Altitude Fallback.
+            - **Kalibrasi Per-Base (1 Meter):** Menyesuaikan daya pancar antena tiap merek HP yang berbeda.
+            - **Penyimpanan Lokal Otomatis & Ekspor CSV:** Data survei tersimpan otomatis dan bisa diekspor ke CSV (Excel/Google Sheets).
 
-            ---
-
-            ### 🚀 Fitur Baru & Perbaikan Kritis di v1.2.0:
-            1. **Modul Lokasi & GPS Anti-Drift (Solusi Titik Melompat/Menyebar):**
-               - **Accuracy Threshold Filter (≤ 5.0m):** Mengabaikan pembaruan lokasi jika radius ketidakpastian GPS melebihi standar toleransi survei.
-               - **Minimum Displacement (1.0m):** Mencegah penumpukan data (*drift scattering*) saat surveyor sedang diam di satu titik (`setSmallestDisplacement(1.0f)`).
-               - **Outlier Rejection:** Mendeteksi kecepatan pergerakan tidak wajar (> 4.5 m/s) atau lonjakan jarak ekstrem dalam hitungan detik untuk dibuang dari perhitungan.
-               - **Live Stream Tracking:** Sinkronisasi GPS otomatis untuk geo-referencing titik ukur Rover di lapangan.
-
-            2. **Proteksi Sinyal BLE & Anti-Deteksi Perangkat Liar:**
-               - **Signal Strength Cutoff (RSSI ≥ -80 dBm):** Mengabaikan sinyal liar dari smartphone atau perangkat asing di luar jangkauan efektif survei.
-               - **MAC Address Whitelisting:** Opsi filter berbasis MAC perangkat patok survei (Base Station A/B/C) terdaftar.
-               - **Advertising Payload Parser:** Membaca byte array telemetri khusus TopoSurvey 3D dan otomatis me-reject sinyal asing yang formatnya tidak sesuai.
-               - **Live Telemetry & Shield Banner:** Menampilkan statistik real-time jumlah sinyal lemah dan perangkat liar yang berhasil ditolak sistem.
-
-            3. **Dukungan Operasional Mode 3 HP (2 Patok Base + 1 Rover):**
-               - Memungkinkan survei topografi hanya dengan **3 smartphone** (2 Base Station di patok A & B + 1 Rover di jalon ukur).
-               - Algoritma interseksi lingkaran 2-titik bilateral dipadukan dengan elevasi barometer diferensial.
-               - Fitur **Tukar Sisi Baseline (+Y / -Y)** instan langsung dari layar Rover jika area survei berada di seberang garis patok A-B.
-               - Otomatis upgrade ke trilaterasi kuadrat terkecil (Least Squares) jika 3 atau lebih Base Station terdeteksi.
-
-            4. **Penyimpanan Pengaturan Persisten (SharedPreferences):**
-               - Nilai ambang batas GPS, toleransi RSSI BLE, whitelisting, dan preferensi sisi kuadran survei tersimpan permanen di perangkat tanpa perlu disetel ulang saat membuka aplikasi.
-
-            5. **Penyempurnaan Tampilan & Simulasi Cerdas:**
-               - Tombol Simulasi diperjelas dengan dialog konfirmasi dan banner ungu pada Rover agar tidak membingungkan surveyor saat digunakan di lapangan asli.
-               - Deteksi otomatis mode simulasi 3 HP atau 4 HP sesuai konfigurasi patok.
-
-            ---
-
-            ### 📦 Berkas Unduhan Rilis:
-
-            #### 📱 Untuk Android:
-            - **`TopoSurvey-Android-Universal-${{ needs.generate-tag.outputs.tag_name }}.apk`**: Kompatibel untuk semua model Android.
-            - **`TopoSurvey-Android-arm64-v8a-${{ needs.generate-tag.outputs.tag_name }}.apk`**: Lebih ringan, khusus HP Android modern 64-bit.
-            - **`TopoSurvey-Android-armeabi-v7a-${{ needs.generate-tag.outputs.tag_name }}.apk`**: Khusus HP Android 32-bit.
-
-            #### 🍏 Untuk Apple iOS (iPhone / iPad):
-            - **`TopoSurvey-iOS-Unsigned-${{ needs.generate-tag.outputs.tag_name }}.ipa`**: Berkas instalasi iOS biner siap pasang via **Sideloadly** (dari laptop Windows/Mac), **AltStore**, atau **TrollStore** tanpa akun Apple Developer berbayar.
-            - **`TopoSurvey-iOS-SourceCode-${{ needs.generate-tag.outputs.tag_name }}.zip`**: Source code terkonfigurasi lengkap izin native iOS (`Info.plist`) siap dibuka dan di-install lewat **Xcode** di Mac dengan Apple ID gratis.
-            - **`TopoSurvey-iOS-RunnerApp-${{ needs.generate-tag.outputs.tag_name }}.zip`**: Bundle biner `Runner.app`.
-
-            #### 💻 Source Code Lengkap:
-            - **`TopoSurvey-FullSourceCode-${{ needs.generate-tag.outputs.tag_name }}.zip`**: Seluruh source code proyek TopoSurvey.
+            ### 📦 Berkas Unduhan:
+            - **Android:** `TopoSurvey-Android-Universal-${{ needs.generate-tag.outputs.tag_name }}.apk` (atau `arm64-v8a` untuk HP 64-bit).
+            - **iOS (Sideloadly):** `TopoSurvey-iOS-Sideloadly-${{ needs.generate-tag.outputs.tag_name }}.ipa`.
           files: release-assets/*
           draft: false
           prerelease: false

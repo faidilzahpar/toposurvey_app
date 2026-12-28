@@ -1,52 +1,65 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/survey_state.dart';
-import 'rover_survey_screen.dart';
 import 'anchor_screen.dart';
+import 'calibration_screen.dart';
 import 'map_contour_screen.dart';
 import 'project_list_screen.dart';
-import 'calibration_screen.dart';
+import 'rover_survey_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
-  void _showSimulationDialog(BuildContext context, SurveyState state) {
-    if (state.isSimulating) {
-      state.toggleSimulation();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Mode Simulasi Dihentikan. Sistem kembali ke mode pembacaan sensor fisik asli.'),
-          backgroundColor: Colors.teal,
-          duration: Duration(seconds: 2),
-        ),
-      );
-      return;
-    }
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  void _editSessionDialog(BuildContext context, SurveyState state) {
+    final sessionCtrl = TextEditingController(text: state.sessionCode);
+    final projectCtrl = TextEditingController(text: state.projectName);
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1B2230),
-        title: const Row(
-          children: [
-            Icon(Icons.science, color: Colors.purpleAccent),
-            SizedBox(width: 10),
-            Text('Mode Simulasi Virtual', style: TextStyle(color: Colors.white)),
-          ],
+        title: const Text(
+          'Atur Kode Sesi & Proyek',
+          style: TextStyle(color: Colors.white, fontSize: 16),
         ),
-        content: const Column(
+        content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Fitur ini dirancang KHUSUS untuk pengujian di komputer / emulator tanpa HP fisik.',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+            TextField(
+              controller: sessionCtrl,
+              keyboardType: TextInputType.number,
+              maxLength: 4,
+              style: const TextStyle(
+                color: Colors.tealAccent,
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 6,
+                fontFamily: 'monospace',
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Kode Sesi Kelompok (4 Angka)',
+                helperText: 'Samakan kode ini di semua HP Base & Rover',
+                helperStyle: TextStyle(color: Colors.white54, fontSize: 11),
+                labelStyle: TextStyle(color: Colors.white70),
+                filled: true,
+                fillColor: Color(0xFF121722),
+              ),
             ),
-            SizedBox(height: 10),
-            Text(
-              '• Saat aktif: Sistem membuat koordinat virtual dan sinyal patok buatan agar Anda bisa mencoba tampilan peta kontur & tembak titik.\n\n'
-              '• Di lapangan nyata: JANGAN aktifkan fitur ini. HP Base dan Rover akan otomatis saling terhubung via radio BLE/Wi-Fi asli.',
-              style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+            const SizedBox(height: 12),
+            TextField(
+              controller: projectCtrl,
+              style: const TextStyle(color: Colors.white, fontSize: 14),
+              decoration: const InputDecoration(
+                labelText: 'Nama Lokasi / Proyek Survey',
+                labelStyle: TextStyle(color: Colors.white70),
+                filled: true,
+                fillColor: Color(0xFF121722),
+              ),
             ),
           ],
         ),
@@ -55,26 +68,20 @@ class HomeScreen extends StatelessWidget {
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Batal', style: TextStyle(color: Colors.grey)),
           ),
-          ElevatedButton.icon(
+          ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.purpleAccent,
-              foregroundColor: Colors.white,
+              backgroundColor: Colors.tealAccent,
+              foregroundColor: Colors.black,
             ),
-            icon: const Icon(Icons.play_arrow, size: 18),
-            label: const Text('Jalankan Simulasi (Demo)'),
             onPressed: () {
+              state.setSessionCode(sessionCtrl.text);
+              state.setProjectName(projectCtrl.text);
               Navigator.pop(ctx);
-              state.toggleSimulation();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Simulasi Topografi Aktif: Mengemulasi pergerakan Rover di kontur tanah',
-                  ),
-                  backgroundColor: Colors.purple,
-                  duration: Duration(seconds: 3),
-                ),
-              );
             },
+            child: const Text(
+              'Simpan',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -93,14 +100,14 @@ class HomeScreen extends StatelessWidget {
             Icon(Icons.terrain, color: Colors.tealAccent),
             SizedBox(width: 10),
             Text(
-              'TopoSurvey 3D',
+              'TopoSurvey BLE',
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
             ),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: 'Kalibrasi & Filter Sinyal',
+            tooltip: 'Kalibrasi Jarak BLE',
             icon: const Icon(Icons.tune, color: Colors.tealAccent),
             onPressed: () {
               Navigator.push(
@@ -109,52 +116,6 @@ class HomeScreen extends StatelessWidget {
               );
             },
           ),
-          // Tombol Mode Simulasi (Jelas bertuliskan SIMULASI agar tidak disangka tombol mulai kerja)
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => _showSimulationDialog(context, state),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: state.isSimulating
-                      ? Colors.purple.withOpacity(0.3)
-                      : const Color(0xFF1E2638),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: state.isSimulating
-                        ? Colors.purpleAccent
-                        : const Color(0xFF384560),
-                    width: 1.2,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      state.isSimulating ? Icons.stop_circle : Icons.science,
-                      color: state.isSimulating
-                          ? Colors.purpleAccent
-                          : Colors.tealAccent,
-                      size: 16,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      state.isSimulating ? 'STOP SIMULASI' : 'SIMULASI',
-                      style: TextStyle(
-                        color: state.isSimulating
-                            ? Colors.purpleAccent
-                            : Colors.tealAccent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ],
       ),
       body: SingleChildScrollView(
@@ -162,77 +123,113 @@ class HomeScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Project Header Card
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF1B2433), Color(0xFF131A26)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+            // Session Code & Project Banner
+            InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () => _editSessionDialog(context, state),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF1B2433), Color(0xFF131A26)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: Colors.tealAccent.withValues(alpha: 0.35),
+                  ),
                 ),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.tealAccent.withOpacity(0.2)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          state.projectName,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            state.projectName,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: state.isSimulating
-                              ? Colors.purple.withOpacity(0.3)
-                              : Colors.tealAccent.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          state.isSimulating ? 'SIMULASI AKTIF' : 'SIAP 3 HP / 4 HP',
-                          style: TextStyle(
-                            color: state.isSimulating
-                                ? Colors.purpleAccent
-                                : Colors.tealAccent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.tealAccent.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: Colors.tealAccent.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.key,
+                                color: Colors.tealAccent,
+                                size: 14,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'SESI: ${state.sessionCode}',
+                                style: const TextStyle(
+                                  color: Colors.tealAccent,
+                                  fontWeight: FontWeight.bold,
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Surveyor: ${state.surveyorName} • Barometer: ${state.isBarometerAvailable ? "Tersedia (Akurasi Sub-Meter)" : "Fallback GPS"}',
-                    style: TextStyle(
-                      color: Colors.white.withOpacity(0.7),
-                      fontSize: 12,
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(
+                          state.isBarometerAvailable
+                              ? Icons.speed
+                              : Icons.gps_fixed,
+                          color: Colors.white60,
+                          size: 14,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            state.isBarometerAvailable
+                                ? 'Barometer HP: Tersedia (${state.liveLocalPressureHpa?.toStringAsFixed(1) ?? "--"} hPa) • Ketuk untuk ubah Kode Sesi'
+                                : 'Barometer: Tidak ada (Otomatis pakai GPS Altitude) • Ketuk untuk ubah Sesi',
+                            style: const TextStyle(
+                              color: Colors.white60,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 20),
 
-            // Mode Selector
+            // Role Selection
             const Text(
-              'PILIH PERAN HANDPHONE INI:',
+              'PILIH PERAN HP INI:',
               style: TextStyle(
                 color: Colors.tealAccent,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
-                letterSpacing: 1.1,
+                letterSpacing: 1.0,
               ),
             ),
             const SizedBox(height: 10),
@@ -242,28 +239,32 @@ class HomeScreen extends StatelessWidget {
                 Expanded(
                   child: _RoleCard(
                     title: 'ROVER (Alat Ukur)',
-                    subtitle: 'HP bergerak dibawa surveyor untuk menembak titik kontur permukaan',
+                    subtitle:
+                        'HP dibawa jalan untuk menerima sinyal BLE Base & merekam titik (X, Y, Z)',
                     icon: Icons.person_pin_circle,
                     isSelected: state.currentRole == DeviceRole.rover,
+                    accentColor: Colors.tealAccent,
                     onTap: () => state.setRole(DeviceRole.rover),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: _RoleCard(
-                    title: 'ANCHOR (Patok Tetap)',
-                    subtitle: 'HP ditaruh di tripod sebagai Base A, B, atau C pemancar trilaterasi',
+                    title: 'BASE (Patok Tetap)',
+                    subtitle:
+                        'HP ditaruh diam di sudut lahan untuk memancarkan sinyal BLE Beacon',
                     icon: Icons.cell_tower,
                     isSelected: state.currentRole == DeviceRole.anchor,
+                    accentColor: Colors.orangeAccent,
                     onTap: () => state.setRole(DeviceRole.anchor),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
 
-            // Quick Action Buttons depending on role
-            if (state.currentRole == DeviceRole.rover) ...[
+            // Primary Action Button
+            if (state.currentRole == DeviceRole.rover)
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.tealAccent,
@@ -273,20 +274,21 @@ class HomeScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                icon: const Icon(Icons.play_arrow, size: 26),
+                icon: const Icon(Icons.radar, size: 24),
                 label: const Text(
-                  'MULAI SURVEY TOPOGRAFI (ROVER)',
+                  'BUKA LAYAR SURVEY ROVER',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 onPressed: () {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const RoverSurveyScreen()),
+                      builder: (_) => const RoverSurveyScreen(),
+                    ),
                   );
                 },
-              ),
-            ] else ...[
+              )
+            else
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.orangeAccent,
@@ -296,9 +298,9 @@ class HomeScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                icon: const Icon(Icons.podcasts, size: 26),
+                icon: const Icon(Icons.podcasts, size: 24),
                 label: const Text(
-                  'ATUR BASE STATION (ANCHOR A/B/C)',
+                  'BUKA PEMANCAR BASE (PATOK A / B / C)',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 onPressed: () {
@@ -308,11 +310,10 @@ class HomeScreen extends StatelessWidget {
                   );
                 },
               ),
-            ],
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
-            // Secondary Quick Actions (Map & Table)
+            // Secondary Actions: Map & Data CSV
             Row(
               children: [
                 Expanded(
@@ -326,12 +327,13 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ),
                     icon: const Icon(Icons.map, color: Colors.tealAccent),
-                    label: const Text('Peta 3D & Kontur'),
+                    label: const Text('Peta Kontur'),
                     onPressed: () {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) => const MapContourScreen()),
+                          builder: (_) => const MapContourScreen(),
+                        ),
                       );
                     },
                   ),
@@ -347,26 +349,25 @@ class HomeScreen extends StatelessWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                    icon: const Icon(Icons.sync_alt,
-                        color: Colors.tealAccent),
-                    label: Text('Data Titik (${state.surveyPoints.length})'),
+                    icon: const Icon(Icons.table_chart, color: Colors.tealAccent),
+                    label: Text('Data (${state.surveyPoints.length}) & CSV'),
                     onPressed: () {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) => const ProjectListScreen()),
+                          builder: (_) => const ProjectListScreen(),
+                        ),
                       );
                     },
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 20),
 
-            const SizedBox(height: 24),
-
-            // Base Anchors Status Summary
+            // Active Base Geometry Summary
             Container(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: const Color(0xFF171B26),
                 borderRadius: BorderRadius.circular(14),
@@ -375,44 +376,72 @@ class HomeScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(Icons.hub, color: Colors.tealAccent, size: 20),
-                      SizedBox(width: 8),
+                      const Row(
+                        children: [
+                          Icon(Icons.straighten,
+                              color: Colors.tealAccent, size: 18),
+                          SizedBox(width: 8),
+                          Text(
+                            'Susunan Patok Base',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
                       Text(
-                        'Konfigurasi Base Station (Mendukung 3 HP / 4 HP)',
-                        style: TextStyle(
-                          color: Colors.white,
+                        state.useThreeBases
+                            ? '4 HP (3 Base Segitiga)'
+                            : '3 HP (2 Base Garis)',
+                        style: const TextStyle(
+                          color: Colors.tealAccent,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          fontSize: 14,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  ...state.anchors.map((a) => Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              a.name,
-                              style: TextStyle(
-                                color: Colors.white.withOpacity(0.9),
-                                fontSize: 13,
-                              ),
+                  const SizedBox(height: 10),
+                  ...state.anchors.map(
+                    (a) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3.0),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            a.name,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12.5,
                             ),
-                            Text(
-                              '(${a.x.toStringAsFixed(1)}, ${a.y.toStringAsFixed(1)}, Z=${a.z.toStringAsFixed(1)}m)${a.macAddress != null ? " [MAC]" : ""}',
-                              style: const TextStyle(
-                                color: Colors.tealAccent,
-                                fontFamily: 'monospace',
-                                fontSize: 12,
-                              ),
+                          ),
+                          Text(
+                            '(${a.x.toStringAsFixed(2)}, ${a.y.toStringAsFixed(2)}, Z=${a.z.toStringAsFixed(1)}m)',
+                            style: const TextStyle(
+                              color: Colors.tealAccent,
+                              fontFamily: 'monospace',
+                              fontSize: 12,
                             ),
-                          ],
-                        ),
-                      )),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Divider(color: Color(0xFF263045), height: 18),
+                  const Text(
+                    '• Tanpa Wi-Fi Hotspot: cukup nyalakan Bluetooth & Lokasi di semua HP (Android & iPhone).\n'
+                    '• Pastikan Kode Sesi sama di seluruh HP Base dan Rover.',
+                    style: TextStyle(
+                      color: Colors.white54,
+                      fontSize: 11,
+                      height: 1.4,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -428,6 +457,7 @@ class _RoleCard extends StatelessWidget {
   final String subtitle;
   final IconData icon;
   final bool isSelected;
+  final Color accentColor;
   final VoidCallback onTap;
 
   const _RoleCard({
@@ -435,6 +465,7 @@ class _RoleCard extends StatelessWidget {
     required this.subtitle,
     required this.icon,
     required this.isSelected,
+    required this.accentColor,
     required this.onTap,
   });
 
@@ -443,13 +474,15 @@ class _RoleCard extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF1A3338) : const Color(0xFF161B26),
+          color: isSelected
+              ? accentColor.withValues(alpha: 0.14)
+              : const Color(0xFF161B26),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected ? Colors.tealAccent : const Color(0xFF2C3345),
+            color: isSelected ? accentColor : const Color(0xFF2C3345),
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -458,14 +491,14 @@ class _RoleCard extends StatelessWidget {
           children: [
             Icon(
               icon,
-              color: isSelected ? Colors.tealAccent : Colors.white60,
+              color: isSelected ? accentColor : Colors.white60,
               size: 28,
             ),
             const SizedBox(height: 8),
             Text(
               title,
               style: TextStyle(
-                color: isSelected ? Colors.tealAccent : Colors.white,
+                color: isSelected ? accentColor : Colors.white,
                 fontWeight: FontWeight.bold,
                 fontSize: 13,
               ),
@@ -473,9 +506,10 @@ class _RoleCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               subtitle,
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.6),
-                fontSize: 10,
+              style: const TextStyle(
+                color: Colors.white60,
+                fontSize: 10.5,
+                height: 1.3,
               ),
             ),
           ],

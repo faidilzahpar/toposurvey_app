@@ -26,6 +26,29 @@ class MultilaterationResult {
 }
 
 class MultilaterationEngine {
+  /// Computes exact local 2D coordinates (xC, yC) of Base Station C from tape-measure
+  /// side lengths of triangle A-B-C, where Base A = (0, 0) and Base B = (dAB, 0).
+  /// Returns null if the three distances cannot form a valid non-collinear triangle.
+  static ({double x, double y})? computeTriangleAnchorC({
+    required double dAB,
+    required double dAC,
+    required double dBC,
+  }) {
+    if (dAB <= 0.1 || dAC <= 0.1 || dBC <= 0.1) return null;
+    // Triangle inequality check (must not be degenerate/collinear)
+    if (dAB + dAC <= dBC + 0.05 ||
+        dAB + dBC <= dAC + 0.05 ||
+        dAC + dBC <= dAB + 0.05) {
+      return null;
+    }
+
+    final xC = ((dAB * dAB) + (dAC * dAC) - (dBC * dBC)) / (2.0 * dAB);
+    final ySq = (dAC * dAC) - (xC * xC);
+    if (ySq <= 1e-4) return null;
+
+    return (x: xC, y: sqrt(ySq));
+  }
+
   /// Solves for (x, y, z) using 2 or more anchor nodes with measured distances.
   /// Supports:
   /// - 2 Anchors (Mode 3 HP: 2 Base Patok + 1 HP Rover) using bilateral circle intersection + Barometer Z

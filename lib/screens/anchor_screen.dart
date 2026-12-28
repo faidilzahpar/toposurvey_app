@@ -10,147 +10,121 @@ class AnchorScreen extends StatefulWidget {
 }
 
 class _AnchorScreenState extends State<AnchorScreen> {
-  late TextEditingController _nameController;
-  late TextEditingController _xController;
-  late TextEditingController _yController;
-  late TextEditingController _zController;
-  late TextEditingController _macController;
-  bool _isCalibratingGps = false;
+  static const List<({String id, String label, String desc})> _roles = [
+    (id: 'ANCHOR_A', label: 'BASE A', desc: 'Patok Awal (0, 0)'),
+    (id: 'ANCHOR_B', label: 'BASE B', desc: 'Patok Sumbu X'),
+    (id: 'ANCHOR_C', label: 'BASE C', desc: 'Patok Segitiga (4 HP)'),
+  ];
 
   @override
   void initState() {
     super.initState();
-    final state = context.read<SurveyState>();
-    final anchor = state.anchors.firstWhere(
-      (a) => a.id == state.selectedAnchorId,
-      orElse: () => state.anchors.first,
-    );
-
-    _nameController = TextEditingController(text: anchor.name);
-    _xController = TextEditingController(text: anchor.x.toStringAsFixed(2));
-    _yController = TextEditingController(text: anchor.y.toStringAsFixed(2));
-    _zController = TextEditingController(text: anchor.z.toStringAsFixed(2));
-    _macController = TextEditingController(text: anchor.macAddress ?? '');
-  }
-
-  void _loadAnchorData(String anchorId) {
-    final state = context.read<SurveyState>();
-    final anchor = state.anchors.firstWhere(
-      (a) => a.id == anchorId,
-      orElse: () => state.anchors.first,
-    );
-
-    _nameController.text = anchor.name;
-    _xController.text = anchor.x.toStringAsFixed(2);
-    _yController.text = anchor.y.toStringAsFixed(2);
-    _zController.text = anchor.z.toStringAsFixed(2);
-    _macController.text = anchor.macAddress ?? '';
-  }
-
-  void _saveCoordinates(SurveyState state) {
-    final x = double.tryParse(_xController.text) ?? 0.0;
-    final y = double.tryParse(_yController.text) ?? 0.0;
-    final z = double.tryParse(_zController.text) ?? 100.0;
-    final name = _nameController.text.trim();
-    final mac = _macController.text.trim();
-
-    state.updateAnchorCoordinates(
-      state.selectedAnchorId,
-      x: x,
-      y: y,
-      z: z,
-      name: name.isNotEmpty ? name : null,
-      macAddress: mac.isNotEmpty ? mac : null,
-    );
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Konfigurasi ${state.selectedAnchorId} diperbarui: ($x, $y, $z) ${mac.isNotEmpty ? "[MAC: $mac]" : ""}',
-        ),
-        backgroundColor: Colors.teal,
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _xController.dispose();
-    _yController.dispose();
-    _zController.dispose();
-    _macController.dispose();
-    super.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<SurveyState>().refreshHardwareStatus();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<SurveyState>();
-    final currentAnchor = state.anchors.firstWhere(
-      (a) => a.id == state.selectedAnchorId,
-      orElse: () => state.anchors.first,
-    );
+    final isBroadcasting = state.isAdvertising;
+    final hw = state.hardwareStatus;
+    final selectedLabel = state.selectedAnchorId.replaceAll('ANCHOR_', 'BASE ');
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F131D),
       appBar: AppBar(
-        title: const Text('Pengaturan Base Station (Anchor)'),
+        title: const Text('Mode Base / Patok (BLE Beacon)'),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Status Card
+            // Live Broadcast Status Card
             Container(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: const Color(0xFF1B2433),
+                color: const Color(0xFF1A2130),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.orangeAccent.withOpacity(0.3)),
+                border: Border.all(
+                  color: isBroadcasting
+                      ? Colors.greenAccent
+                      : Colors.orangeAccent.withValues(alpha: 0.45),
+                  width: 1.8,
+                ),
               ),
               child: Column(
                 children: [
-                  const Icon(
-                    Icons.cell_tower,
-                    color: Colors.orangeAccent,
-                    size: 48,
+                  Icon(
+                    isBroadcasting ? Icons.podcasts : Icons.portable_wifi_off,
+                    color: isBroadcasting
+                        ? Colors.greenAccent
+                        : Colors.orangeAccent,
+                    size: 52,
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'BASE STATION AKTIF: ${currentAnchor.id}',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    isBroadcasting
+                        ? '$selectedLabel SEDANG MEMANCAR BLE'
+                        : '$selectedLabel BELUM MEMANCAR',
+                    style: TextStyle(
+                      color: isBroadcasting ? Colors.greenAccent : Colors.white,
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Handphone ini memancarkan sinyal BLE Beacon dan UDP Mesh ke Rover',
+                  Text(
+                    'Kode Sesi: ${state.sessionCode} • ID Beacon: ${state.currentAnchorLocalName}',
+                    style: const TextStyle(
+                      color: Colors.tealAccent,
+                      fontFamily: 'monospace',
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'UUID: ${state.currentAnchorServiceUuid}',
+                    style: const TextStyle(
+                      color: Colors.white38,
+                      fontFamily: 'monospace',
+                      fontSize: 9.5,
+                    ),
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
                   ),
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
-                      color: Colors.green.withOpacity(0.2),
+                      color: const Color(0xFF121722),
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.radio_button_checked,
-                            color: Colors.greenAccent, size: 14),
+                        Icon(
+                          state.isBarometerAvailable
+                              ? Icons.speed
+                              : Icons.info_outline,
+                          color: state.isBarometerAvailable
+                              ? Colors.tealAccent
+                              : Colors.white54,
+                          size: 14,
+                        ),
                         const SizedBox(width: 6),
                         Text(
-                          'Tekanan Barometer: ${state.liveRoverPressure?.toStringAsFixed(2) ?? "1013.25"} hPa',
+                          state.isBarometerAvailable &&
+                                  state.liveLocalPressureHpa != null
+                              ? 'Barometer HP ini: ${state.liveLocalPressureHpa!.toStringAsFixed(2)} hPa'
+                              : 'HP ini tidak memiliki sensor barometer (tetap bisa jadi Base!)',
                           style: const TextStyle(
-                            color: Colors.greenAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                            color: Colors.white70,
+                            fontSize: 11,
                           ),
                         ),
                       ],
@@ -159,11 +133,79 @@ class _AnchorScreenState extends State<AnchorScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 14),
 
-            // Select Which Anchor This Phone Represents
+            // Explicit Error / Permission Diagnostics Banner (never silent!)
+            if (state.bleErrorMessage != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.redAccent.withValues(alpha: 0.6),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.error_outline,
+                            color: Colors.redAccent, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            state.bleErrorMessage!,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (state.permissionPermanentlyDenied) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () => state.openAppPermissionSettings(),
+                          icon: const Icon(Icons.settings,
+                              size: 16, color: Colors.tealAccent),
+                          label: const Text(
+                            'Buka Pengaturan HP',
+                            style: TextStyle(color: Colors.tealAccent),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+            // Hardware support warning (if old Android chipset cannot advertise BLE)
+            if (hw != null && !hw.supported && hw.bluetoothEnabled)
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.amberAccent.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: const Text(
+                  'Perhatian: Chipset Bluetooth HP ini melaporkan tidak mendukung mode BLE Peripheral (Pemancar). Jika pancaran gagal, tukar peran HP ini menjadi ROVER saja.',
+                  style: TextStyle(color: Colors.amberAccent, fontSize: 11.5),
+                ),
+              ),
+
+            // Choose Anchor Identity (A, B, or C)
             const Text(
-              'PILIH POSISI PATOK UNTUK HP INI:',
+              '1. PILIH PATOK UNTUK HP INI:',
               style: TextStyle(
                 color: Colors.tealAccent,
                 fontSize: 12,
@@ -173,15 +215,15 @@ class _AnchorScreenState extends State<AnchorScreen> {
             const SizedBox(height: 8),
 
             Row(
-              children: state.anchors.map((a) {
-                final isSelected = state.selectedAnchorId == a.id;
+              children: _roles.map((r) {
+                final isSelected = state.selectedAnchorId == r.id;
                 return Expanded(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4.0),
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
                         backgroundColor: isSelected
-                            ? Colors.orangeAccent.withOpacity(0.2)
+                            ? Colors.orangeAccent.withValues(alpha: 0.2)
                             : const Color(0xFF161B26),
                         side: BorderSide(
                           color: isSelected
@@ -191,17 +233,29 @@ class _AnchorScreenState extends State<AnchorScreen> {
                         ),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
-                      onPressed: () {
-                        state.setSelectedAnchorId(a.id);
-                        _loadAnchorData(a.id);
-                      },
-                      child: Text(
-                        a.id.replaceAll('ANCHOR_', 'BASE '),
-                        style: TextStyle(
-                          color: isSelected ? Colors.orangeAccent : Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
+                      onPressed: () => state.setSelectedAnchorId(r.id),
+                      child: Column(
+                        children: [
+                          Text(
+                            r.label,
+                            style: TextStyle(
+                              color: isSelected
+                                  ? Colors.orangeAccent
+                                  : Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            r.desc,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 9,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -210,172 +264,41 @@ class _AnchorScreenState extends State<AnchorScreen> {
             ),
             const SizedBox(height: 20),
 
-            // Coordinate Inputs
-            const Text(
-              'KOORDINAT PATOK ACUAN (GRID LOKAL / BENCHMARK):',
-              style: TextStyle(
-                color: Colors.tealAccent,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
+            // Start / Stop BLE Beacon Button
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    isBroadcasting ? Colors.redAccent : Colors.tealAccent,
+                foregroundColor: isBroadcasting ? Colors.white : Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-
-            TextField(
-              controller: _nameController,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: const InputDecoration(
-                labelText: 'Nama Patok / Identitas Base',
-                labelStyle: TextStyle(color: Colors.white70),
-                filled: true,
-                fillColor: Color(0xFF161B26),
+              icon: Icon(
+                isBroadcasting ? Icons.stop_circle : Icons.play_arrow,
+                size: 26,
               ),
-            ),
-            const SizedBox(height: 10),
-
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _xController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'X (Easting) m',
-                      labelStyle: TextStyle(color: Colors.white70),
-                      filled: true,
-                      fillColor: Color(0xFF161B26),
-                    ),
-                  ),
+              label: Text(
+                isBroadcasting
+                    ? 'HENTIKAN PANCARAN BLE'
+                    : 'MULAI PANCAR SINYAL $selectedLabel',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _yController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Y (Northing) m',
-                      labelStyle: TextStyle(color: Colors.white70),
-                      filled: true,
-                      fillColor: Color(0xFF161B26),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _zController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: const InputDecoration(
-                      labelText: 'Z (Elevasi) m',
-                      labelStyle: TextStyle(color: Colors.white70),
-                      filled: true,
-                      fillColor: Color(0xFF161B26),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            // MAC Address Whitelisting Field
-            TextField(
-              controller: _macController,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: const InputDecoration(
-                labelText: 'BLE MAC Address Patok (Whitelisting Anti-HP Asing)',
-                hintText: 'Misal: AA:BB:CC:11:22:33 (Opsional)',
-                labelStyle: TextStyle(color: Colors.white70),
-                hintStyle: TextStyle(color: Colors.white30, fontSize: 11),
-                filled: true,
-                fillColor: Color(0xFF161B26),
-                prefixIcon: Icon(Icons.fingerprint, color: Colors.tealAccent, size: 20),
               ),
+              onPressed: () async {
+                if (isBroadcasting) {
+                  await state.stopAnchorBeacon();
+                } else {
+                  await state.startAnchorBeacon();
+                }
+              },
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 20),
 
-            // Auto GPS Button & Save
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.tealAccent),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                    icon: _isCalibratingGps
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.tealAccent,
-                            ),
-                          )
-                        : const Icon(Icons.my_location,
-                            color: Colors.tealAccent),
-                    label: Text(_isCalibratingGps
-                        ? 'Menyaring GPS...'
-                        : 'Ambil GPS Terfilter (≤5m)'),
-                    onPressed: _isCalibratingGps
-                        ? null
-                        : () async {
-                            setState(() => _isCalibratingGps = true);
-                            final messenger = ScaffoldMessenger.of(context);
-                            final ok = await state
-                                .calibrateAnchorFromGps(state.selectedAnchorId);
-                            if (!mounted) return;
-                            setState(() => _isCalibratingGps = false);
-
-                            if (ok) {
-                              _loadAnchorData(state.selectedAnchorId);
-                              messenger.showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Koordinat GPS tervalidasi presisi (≤ 5m) berhasil dicatat ke Patok!'),
-                                  backgroundColor: Colors.teal,
-                                ),
-                              );
-                            } else {
-                              messenger.showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Sinyal GPS belum cukup akurat (akurasi > 5m) atau mengalami drift. Pastikan surveyor berdiri diam di patok dengan pandangan langit terbuka, lalu coba lagi.'),
-                                  backgroundColor: Colors.orangeAccent,
-                                  duration: Duration(seconds: 4),
-                                ),
-                              );
-                            }
-                          },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.tealAccent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                    icon: const Icon(Icons.check),
-                    label: const Text(
-                      'SIMPAN',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    onPressed: () => _saveCoordinates(state),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-
-            // Field Instruction Card (Mode 3 HP & 4 HP)
+            // Practical Field Tips Card
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -392,7 +315,7 @@ class _AnchorScreenState extends State<AnchorScreen> {
                           color: Colors.tealAccent, size: 18),
                       SizedBox(width: 8),
                       Text(
-                        'Petunjuk Penggelaran di Lapangan:',
+                        'Aturan Menaruh HP Base di Lapangan:',
                         style: TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.bold,
@@ -401,44 +324,17 @@ class _AnchorScreenState extends State<AnchorScreen> {
                       ),
                     ],
                   ),
-                  SizedBox(height: 10),
+                  SizedBox(height: 8),
                   Text(
-                    'SKENARIO A: HANYA MEMILIKI 3 HP (MODE 3 HP AKTIF)',
-                    style: TextStyle(
-                      color: Colors.tealAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '1. HP 1: Set sebagai Base A (Origin 0,0, acuan elevasi Z).\n'
-                    '2. HP 2: Set sebagai Base B (misal 15m ke timur sebagai garis baseline X).\n'
-                    '3. HP 3: Bawa sebagai Rover pengukur kontur tanah.\n'
-                    '-> Sistem otomatis menyelesaikan trilaterasi 2-patok bilateral + altimetri barometrik tanpa perlu HP ke-4!',
+                    '1. JANGAN taruh HP menempel langsung ke tanah (tanah menyerap sinyal BLE).\n'
+                    '2. Letakkan di atas tripod, kursi, botol, atau patok setinggi ±0.5–1 meter.\n'
+                    '3. HP Base WAJIB diam di tempat tersebut selama proses ukur berlangsung.\n'
+                    '4. Biarkan layar aplikasi ini tetap terbuka (layar otomatis dijaga tidak mati saat memancar).\n'
+                    '5. Tidak perlu Wi-Fi Hotspot atau pairing Bluetooth di Settings HP!',
                     style: TextStyle(
                       color: Colors.white70,
-                      fontSize: 11,
-                      height: 1.4,
-                    ),
-                  ),
-                  SizedBox(height: 10),
-                  Text(
-                    'SKENARIO B: MEMILIKI 4+ HP (MODE OPTIMAL)',
-                    style: TextStyle(
-                      color: Colors.tealAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    '1. Pasang HP 1 (Base A), HP 2 (Base B), HP 3 (Base C) membentuk segitiga di sekeliling area.\n'
-                    '2. Bawa HP ke-4 sebagai Rover untuk menjelajah dan menembak titik.',
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      height: 1.4,
+                      fontSize: 11.5,
+                      height: 1.5,
                     ),
                   ),
                 ],
