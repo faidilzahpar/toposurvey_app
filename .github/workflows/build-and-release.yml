@@ -13,6 +13,14 @@ on:
         description: 'Custom Tag Release (misal v2.0.0, kosongkan untuk auto-tag)'
         required: false
         default: ''
+      macos_runner:
+        description: 'Pilih Server macOS jika antrean penuh'
+        type: choice
+        default: 'macos-15'
+        options:
+          - 'macos-15'
+          - 'macos-15-intel'
+          - 'macos-latest'
 
 permissions:
   contents: write
@@ -131,7 +139,7 @@ jobs:
   build-ios:
     name: Compile iOS Unsigned IPA (Sideloadly)
     needs: generate-tag
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
